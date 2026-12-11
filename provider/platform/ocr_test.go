@@ -598,7 +598,10 @@ func TestYouTubeVideoFrameOCRUsesCoreLocalVideoWithoutArtifactStore(t *testing.T
 	}
 	oldAcquire := acquireYouTubeVideo
 	cleaned := false
-	acquireYouTubeVideo = func(context.Context, string, int64, bool, string) (string, func(), error) {
+	acquireYouTubeVideo = func(_ context.Context, _ string, _ int64, _ bool, _, ffmpegPath string) (string, func(), error) {
+		if ffmpegPath != ffmpeg {
+			t.Fatalf("download FFmpeg=%q want OCR path %q", ffmpegPath, ffmpeg)
+		}
 		return videoPath, func() { cleaned = true }, nil
 	}
 	t.Cleanup(func() { acquireYouTubeVideo = oldAcquire })
@@ -649,7 +652,7 @@ func TestYouTubeRetentionIsAnExplicitProviderOptIn(t *testing.T) {
 	oldAcquire := acquireYouTubeVideo
 	var gotRetain bool
 	var gotDir string
-	acquireYouTubeVideo = func(_ context.Context, _ string, _ int64, retain bool, retainDir string) (string, func(), error) {
+	acquireYouTubeVideo = func(_ context.Context, _ string, _ int64, retain bool, retainDir, _ string) (string, func(), error) {
 		gotRetain, gotDir = retain, retainDir
 		return videoPath, func() {}, nil
 	}
@@ -697,7 +700,7 @@ func TestYouTubeProviderRetentionUsesVideoDownloadConfig(t *testing.T) {
 	var gotRetain bool
 	var gotDir string
 	var gotMaxBytes int64
-	acquireYouTubeVideo = func(_ context.Context, _ string, maxBytes int64, retain bool, retainDir string) (string, func(), error) {
+	acquireYouTubeVideo = func(_ context.Context, _ string, maxBytes int64, retain bool, retainDir, _ string) (string, func(), error) {
 		gotRetain, gotDir, gotMaxBytes = retain, retainDir, maxBytes
 		return videoPath, func() {}, nil
 	}
@@ -732,7 +735,7 @@ func TestYouTubeProviderRetentionReturnsFailedStatusWithPartialOutput(t *testing
 		Providers: map[string]bool{"youtube": true},
 	}}
 	oldAcquire := acquireYouTubeVideo
-	acquireYouTubeVideo = func(context.Context, string, int64, bool, string) (string, func(), error) {
+	acquireYouTubeVideo = func(context.Context, string, int64, bool, string, string) (string, func(), error) {
 		return "", func() {}, errors.New("yt-dlp unavailable: https://media.example.test/video.mp4?token=secret")
 	}
 	t.Cleanup(func() { acquireYouTubeVideo = oldAcquire })
@@ -766,7 +769,7 @@ func TestYouTubeProviderRetentionSanitizesFailureWithExplicitMedia(t *testing.T)
 		Providers: map[string]bool{"youtube": true},
 	}}
 	oldAcquire := acquireYouTubeVideo
-	acquireYouTubeVideo = func(context.Context, string, int64, bool, string) (string, func(), error) {
+	acquireYouTubeVideo = func(context.Context, string, int64, bool, string, string) (string, func(), error) {
 		return "", func() {}, errors.New("yt-dlp diagnostic https://media.example.test/video.mp4?token=secret")
 	}
 	t.Cleanup(func() { acquireYouTubeVideo = oldAcquire })
@@ -801,7 +804,7 @@ func TestRetainedMediaRelativePathRejectsOutsideMediaRoot(t *testing.T) {
 func TestYouTubeExplicitMediaKeepsPublicCoverWithoutDownloadingMP4(t *testing.T) {
 	oldAcquire := acquireYouTubeVideo
 	downloadCalled := false
-	acquireYouTubeVideo = func(context.Context, string, int64, bool, string) (string, func(), error) {
+	acquireYouTubeVideo = func(context.Context, string, int64, bool, string, string) (string, func(), error) {
 		downloadCalled = true
 		return "", nil, nil
 	}
@@ -833,7 +836,7 @@ func TestYouTubeCollectExecutionPersistsSeparateExportArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldAcquire := acquireYouTubeVideo
-	acquireYouTubeVideo = func(context.Context, string, int64, bool, string) (string, func(), error) {
+	acquireYouTubeVideo = func(context.Context, string, int64, bool, string, string) (string, func(), error) {
 		return path, func() {}, nil
 	}
 	t.Cleanup(func() { acquireYouTubeVideo = oldAcquire })

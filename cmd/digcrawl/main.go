@@ -139,6 +139,7 @@ func printUsage() {
   digcrawl init --profile skill [--force]
   digcrawl config validate --config <profile>
   digcrawl doctor --config <profile>
+  digcrawl doctor --dependencies [--config <path>] [--scope auto|root|skill]
   digcrawl version
   digcrawl help
 

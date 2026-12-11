@@ -96,7 +96,7 @@ type platformReader func(ctx context.Context, in iplatform.ReadInput) (*iplatfor
 type localVideoDownload func(context.Context, int64, bool, string) (string, func(), error)
 type localVideoResolver func(context.Context, iplatform.ReadInput, *config.Config, platformReader) (*iplatform.Content, localVideoDownload, error)
 
-var acquireYouTubeVideo = youtube.DownloadVideo
+var acquireYouTubeVideo = youtube.DownloadVideoWithFFmpeg
 
 func platformReadEntry(
 	name, description string,
@@ -254,7 +254,7 @@ func platformReadHandlerNamedWithConfig(
 		if name == ToolYouTubeVideoRead && (shouldDownloadYouTubeMediaWithVideoDownload(runtimeCfg, videoDownloadCfg, skillCfg, isCollect, in) || retainProviderVideos) {
 			collectVideo = isCollect && shouldDownloadYouTubeMediaWithVideoDownload(runtimeCfg, videoDownloadCfg, skillCfg, isCollect, in)
 			downloadVideo = func(ctx context.Context, maxBytes int64, retain bool, dir string) (string, func(), error) {
-				return acquireYouTubeVideo(ctx, in.URL, maxBytes, retain, dir)
+				return acquireYouTubeVideo(ctx, in.URL, maxBytes, retain, dir, youtubeFFmpegPath(runtimeCfg, skillCfg, isCollect, in))
 			}
 			content.PlatformMetadata = iplatform.EnsureMeta(content.PlatformMetadata)
 			content.PlatformMetadata["media_extraction_source"] = "youtube_yt_dlp"
@@ -998,6 +998,25 @@ func outputPlatformMetadata(out map[string]any) map[string]any {
 
 func shouldDownloadYouTubeMedia(cfg *config.Config, skillCfg config.SkillConfig, isCollect bool, in platformReadInput) bool {
 	return shouldDownloadYouTubeMediaWithVideoDownload(cfg, cfg.VideoDownload, skillCfg, isCollect, in)
+}
+
+func youtubeFFmpegPath(cfg *config.Config, skillCfg config.SkillConfig, isCollect bool, in platformReadInput) string {
+	asr, ocr := skillCfg.ASR, skillCfg.OCR
+	if isCollect {
+		asr, ocr = cfg.ASR, cfg.OCR
+	}
+	if asr.EnabledOrDefault() && (isCollect || in.IncludeASR || in.IncludeSummary) {
+		return asr.FFmpegPath
+	}
+	if ocr.EnabledOrDefault() && ocr.VideoFrames.EnabledOrDefault() && (isCollect || in.IncludeOCR) {
+		return ocr.VideoFrames.FFmpegPath
+	}
+	// Retention/export without enhancement still respects an explicit path in
+	// the same configuration domain, instead of restarting global discovery.
+	if path := strings.TrimSpace(asr.FFmpegPath); path != "" && path != "ffmpeg" {
+		return path
+	}
+	return ocr.VideoFrames.FFmpegPath
 }
 
 func shouldDownloadYouTubeMediaWithVideoDownload(cfg *config.Config, videoDownloadCfg config.VideoDownloadConfig, skillCfg config.SkillConfig, isCollect bool, in platformReadInput) bool {

@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/originaleric/digcrawl/config"
+	"github.com/originaleric/digcrawl/dependency"
 )
 
 const localASRRuntimeHealthCheckTimeout = 10 * time.Second
@@ -101,7 +103,11 @@ func ValidateLocalModelSetup(cfg config.ASRConfig) error {
 	if cfg.ProviderOrDefault() != "local" {
 		return fmt.Errorf("local ASR model setup requires ASR.Provider=local")
 	}
-	command := strings.ToLower(strings.TrimSpace(cfg.LocalCommand))
+	command, err := expandLocalCommand(cfg.LocalCommand)
+	if err != nil {
+		return err
+	}
+	command = strings.ToLower(command)
 	if len(cfg.LocalArgs) != 0 || (command != "" && command != "faster-whisper" && command != "faster_whisper") {
 		return fmt.Errorf("local ASR model setup is only available with the default faster-whisper runner; custom ASR.LocalCommand/LocalArgs manage their own models")
 	}
@@ -210,31 +216,50 @@ func localASRRuntimeHealthCheckContext(parent context.Context) (context.Context,
 }
 
 func findBootstrapPython(ctx context.Context, override string) (string, error) {
+	e, err := resolveBootstrapPython(ctx, override)
+	return e.Path, err
+}
+
+func resolveBootstrapPython(ctx context.Context, override string) (dependency.Executable, error) {
+	ctx, cancelSearch := localASRRuntimeHealthCheckContext(ctx)
+	defer cancelSearch()
 	var candidates []string
 	if override = strings.TrimSpace(override); override != "" {
 		candidates = append(candidates, override)
 	} else {
-		// Prefer python before python3 on this host: python3 may point to a
-		// bleeding-edge interpreter without CTranslate2 wheels, while python is
-		// the supported project runtime.
-		candidates = []string{"python", "python3", "py"}
+		candidates = []string{"python", "python3", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9", "py"}
 	}
+	var choices []dependency.Executable
 	for _, candidate := range candidates {
-		path, err := exec.LookPath(candidate)
-		if err != nil {
+		name := candidate
+		if override != "" {
+			name = "Python"
+		}
+		resolved, resolveErr := dependency.Candidates(name, candidate)
+		if resolveErr != nil {
 			continue
 		}
+		choices = append(choices, resolved...)
+	}
+	// Exhaust platform installations across all aliases before PATH. Otherwise
+	// a shell-only `python` could beat a standard `python3` and change the
+	// selected interpreter when the same program starts in the background.
+	sort.SliceStable(choices, func(i, j int) bool { return choices[i].Source == "platform" && choices[j].Source != "platform" })
+	for _, choice := range choices {
 		checkCtx, cancel := localASRRuntimeHealthCheckContext(ctx)
-		err = exec.CommandContext(checkCtx, path, "-c", "import sys; assert sys.version_info >= (3, 9) and sys.version_info < (3, 14)").Run()
+		err := exec.CommandContext(checkCtx, choice.Path, "-c", "import sys; assert sys.version_info >= (3, 9) and sys.version_info < (3, 14)").Run()
 		cancel()
 		if err == nil {
-			return path, nil
+			return choice, nil
+		}
+		if ctx.Err() != nil {
+			return dependency.Executable{}, ctx.Err()
 		}
 	}
 	if override != "" {
-		return "", fmt.Errorf("configured Python %q is unavailable or unsupported; require Python 3.9 through 3.13", override)
+		return dependency.Executable{}, fmt.Errorf("configured Python %q is unavailable or unsupported; require Python 3.9 through 3.13", override)
 	}
-	return "", fmt.Errorf("no supported Python interpreter found; require Python 3.9 through 3.13")
+	return dependency.Executable{}, fmt.Errorf("no supported Python interpreter found; require Python 3.9 through 3.13; %s", dependency.InstallHint("python"))
 }
 
 func commandOutputError(output []byte, err error) error {

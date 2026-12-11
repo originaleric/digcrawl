@@ -300,7 +300,11 @@ func TestCheckAvailableRejectsMissingLocalDependencies(t *testing.T) {
 
 func TestCheckAvailableRunsBundledFasterWhisperPreflight(t *testing.T) {
 	dir := t.TempDir()
-	copyLocalASRTestCommand(t, localASRTestExecutablePath(dir, "python"))
+	python := localASRTestRuntimePythonPath(localASRRuntimeDir(filepath.Join(dir, "models")))
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyLocalASRTestCommand(t, python)
 	t.Setenv("DIGCRAWL_TEST_LOCAL_ASR_MODE", "preflight-ok")
 	t.Setenv("PATH", dir)
 	readiness, err := CheckReadiness(config.ASRConfig{
@@ -346,10 +350,13 @@ func TestCheckAvailableReportsBundledFasterWhisperPreflightFailure(t *testing.T)
 func TestLocalCommandFallbackUsesEmbeddedRunnerOutsideWorkingDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	binDir := t.TempDir()
-	python := localASRTestExecutablePath(binDir, "python")
+	cacheDir := filepath.Join(t.TempDir(), "models")
+	python := localASRTestRuntimePythonPath(localASRRuntimeDir(cacheDir))
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	copyLocalASRTestCommand(t, python)
 	t.Setenv("PATH", binDir)
-	cacheDir := filepath.Join(t.TempDir(), "models")
 
 	command, args, err := localCommandFallback(context.Background(), "faster-whisper", nil, cacheDir, nil, "")
 	if err != nil {

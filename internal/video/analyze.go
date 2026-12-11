@@ -181,7 +181,7 @@ func durationFFmpegPath(cfg *config.Config, runASR, runOCR bool) string {
 	if !runASR && runOCR {
 		return cfg.OCR.VideoFrames.FFmpegPathOrDefault()
 	}
-	return cfg.ASR.FFmpegPathOrDefault()
+	return cfg.ASR.FFmpegPath
 }
 
 func processorsForMode(raw string, cfg *config.Config) (bool, bool, error) {

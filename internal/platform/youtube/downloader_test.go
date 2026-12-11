@@ -32,6 +32,37 @@ func TestDownloadVideoUsesCanonicalURLAndEnforcesSize(t *testing.T) {
 	}
 }
 
+func TestDownloadVideoWithConfiguredFFmpeg(t *testing.T) {
+	oldCommand := ytDLPCommand
+	t.Cleanup(func() { ytDLPCommand = oldCommand })
+	ytDLPCommand = fakeYTDLP(t, "video")
+	chosen := localConfiguredFFmpegFixture(t)
+	t.Setenv("DIGCRAWL_TEST_EXPECT_FFMPEG", chosen)
+	t.Setenv("DIGCRAWL_TEST_FFMPEG_OVERRIDE", chosen)
+	_, cleanup, err := DownloadVideoWithFFmpeg(context.Background(), "https://youtu.be/dQw4w9WgXcQ", 16, false, "", "${DIGCRAWL_TEST_FFMPEG_OVERRIDE}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+}
+
+func localConfiguredFFmpegFixture(t *testing.T) string {
+	t.Helper()
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(t.TempDir(), name)
+	data, err := os.ReadFile(ytDLPCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestDownloadVideoRejectsOversizedOutput(t *testing.T) {
 	oldCommand := ytDLPCommand
 	t.Cleanup(func() { ytDLPCommand = oldCommand })
@@ -118,5 +149,19 @@ func fakeYTDLP(t testing.TB, mode string) string {
 	if err != nil {
 		t.Fatalf("build fake yt-dlp fixture: %v: %s", err, strings.TrimSpace(string(output)))
 	}
+	// Keep tests independent of a system FFmpeg installation. The downloader
+	// fixture verifies the explicit location without actually remuxing a file.
+	ffmpeg := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		ffmpeg += ".exe"
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), ffmpeg), data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(path)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return path
 }

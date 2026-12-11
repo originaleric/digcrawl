@@ -30,6 +30,15 @@ func main() {
 }
 
 func writeVideo(mode string) {
+	ffmpeg, ok := argumentValue("--ffmpeg-location")
+	if !ok || !filepath.IsAbs(ffmpeg) {
+		fmt.Fprintln(os.Stderr, "fake yt-dlp requires an absolute --ffmpeg-location")
+		os.Exit(64)
+	}
+	if want := os.Getenv("DIGCRAWL_TEST_EXPECT_FFMPEG"); want != "" && ffmpeg != want {
+		fmt.Fprintf(os.Stderr, "FFmpeg location=%q want %q\n", ffmpeg, want)
+		os.Exit(64)
+	}
 	if !hasArgument("--ignore-config") {
 		fmt.Fprintln(os.Stderr, "fake yt-dlp requires --ignore-config")
 		os.Exit(64)

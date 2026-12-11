@@ -391,8 +391,11 @@ func TestValidateAnchorsSkillASRRunnerPathsToProfilePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := cfg.Skill.ASR.LocalCommand, filepath.Join(profileDir, ".venv-asr", "bin", "python"); got != want {
+	if got, want := cfg.Skill.ASR.LocalCommand, ".venv-asr/bin/python"; got != want {
 		t.Fatalf("Skill.ASR.LocalCommand=%q want %q", got, want)
+	}
+	if cfg.Skill.ASR.LocalCommandBaseDir != profileDir {
+		t.Fatalf("command base=%q want %q", cfg.Skill.ASR.LocalCommandBaseDir, profileDir)
 	}
 	if got, want := cfg.Skill.ASR.LocalArgs[0], filepath.Join(profileDir, "scripts", "faster_whisper_asr.py"); got != want {
 		t.Fatalf("Skill.ASR.LocalArgs[0]=%q want %q", got, want)
@@ -846,15 +849,15 @@ func TestASRConfigProviderAwareModelDefault(t *testing.T) {
 	}
 }
 
-func TestASRConfigFFmpegPathExpandsEnv(t *testing.T) {
+func TestASRConfigFFmpegPathExpandsValidEnvAndPreservesInvalidOverride(t *testing.T) {
 	t.Setenv("DIGCRAWL_FFMPEG_PATH", "/opt/homebrew/bin/ffmpeg")
 	cfg := ASRConfig{FFmpegPath: "${DIGCRAWL_FFMPEG_PATH}"}
 	if got := cfg.FFmpegPathOrDefault(); got != "/opt/homebrew/bin/ffmpeg" {
 		t.Fatalf("FFmpegPathOrDefault=%q", got)
 	}
 	t.Setenv("DIGCRAWL_FFMPEG_PATH", "")
-	if got := cfg.FFmpegPathOrDefault(); got != "ffmpeg" {
-		t.Fatalf("empty expanded FFmpegPath should fall back to command name, got %q", got)
+	if got := cfg.FFmpegPathOrDefault(); got != cfg.FFmpegPath {
+		t.Fatalf("empty expanded FFmpegPath must preserve the invalid override for validation, got %q", got)
 	}
 }
 

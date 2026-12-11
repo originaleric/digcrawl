@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/originaleric/digcrawl/dependency"
 	"github.com/originaleric/digcrawl/internal/media"
 )
 
@@ -26,6 +27,12 @@ const (
 // caller-owned ASR/OCR pipeline. By default the returned cleanup removes the
 // download; retain stores it under retainDir and makes cleanup a no-op.
 func DownloadVideo(ctx context.Context, rawURL string, maxBytes int64, retain bool, retainDir string) (path string, cleanup func(), err error) {
+	return DownloadVideoWithFFmpeg(ctx, rawURL, maxBytes, retain, retainDir, "")
+}
+
+// DownloadVideoWithFFmpeg carries the active media configuration into yt-dlp's
+// merge step. The original entry point retains default discovery for callers.
+func DownloadVideoWithFFmpeg(ctx context.Context, rawURL string, maxBytes int64, retain bool, retainDir, ffmpegPath string) (path string, cleanup func(), err error) {
 	norm, err := NormalizeURL(rawURL)
 	if err != nil {
 		return "", func() {}, err
@@ -33,9 +40,13 @@ func DownloadVideo(ctx context.Context, rawURL string, maxBytes int64, retain bo
 	if maxBytes <= 0 {
 		maxBytes = 10 * 1024 * 1024
 	}
-	command, err := exec.LookPath(ytDLPCommand)
+	command, err := dependency.Resolve("yt-dlp", ytDLPCommand)
 	if err != nil {
-		return "", func() {}, fmt.Errorf("YouTube media download requires yt-dlp on PATH: %w", err)
+		return "", func() {}, fmt.Errorf("YouTube media download requires yt-dlp: %w", err)
+	}
+	ffmpeg, err := dependency.Resolve("ffmpeg", ffmpegPath)
+	if err != nil {
+		return "", func() {}, err
 	}
 	parent := ""
 	if retain {
@@ -62,6 +73,9 @@ func DownloadVideo(ctx context.Context, rawURL string, maxBytes int64, retain bo
 		"--proxy", "",
 		"--no-playlist", "--no-progress", "--no-warnings",
 		"--remux-video", "mp4",
+		// yt-dlp must use DigCrawl's selected installation even when its child
+		// process inherited a minimal PATH from a background caller.
+		"--ffmpeg-location", ffmpeg.Path,
 		// ASR and frame OCR need a playable file, not a high-resolution archive.
 		// Capping the selected stream bounds download time and local disk usage.
 		"--format", "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/best[height<=360]",
@@ -70,7 +84,7 @@ func DownloadVideo(ctx context.Context, rawURL string, maxBytes int64, retain bo
 		"--print", "after_move:filepath",
 		norm.CanonicalURL,
 	}
-	output, stderr, runErr := runYTDLP(ctx, command, args, dir, maxTemporaryDownloadBytes(maxBytes))
+	output, stderr, runErr := runYTDLP(ctx, command.Path, args, dir, maxTemporaryDownloadBytes(maxBytes))
 	if runErr != nil {
 		removeDownload()
 		var exitErr *exec.ExitError

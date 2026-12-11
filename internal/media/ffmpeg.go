@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/originaleric/digcrawl/dependency"
 )
 
 // AudioExtractOptions controls ffmpeg audio extraction.
@@ -44,9 +46,9 @@ func ExtractAudio(ctx context.Context, inputPath string, opts AudioExtractOption
 	if _, err := os.Stat(inputPath); err != nil {
 		return ExtractedAudio{}, fmt.Errorf("stat media file: %w", err)
 	}
-	ffmpeg := strings.TrimSpace(opts.FFmpegPath)
-	if ffmpeg == "" {
-		ffmpeg = "ffmpeg"
+	ffmpeg, err := dependency.Resolve("ffmpeg", opts.FFmpegPath)
+	if err != nil {
+		return ExtractedAudio{}, err
 	}
 	sampleRate := opts.SampleRate
 	if sampleRate <= 0 {
@@ -75,7 +77,7 @@ func ExtractAudio(ctx context.Context, inputPath string, opts AudioExtractOption
 		"-f", "wav",
 		outputPath,
 	}
-	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd := exec.CommandContext(ctx, ffmpeg.Path, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
 		msg := strings.TrimSpace(string(out))
@@ -97,8 +99,11 @@ func ProbeDuration(ctx context.Context, inputPath, ffmpegPath string) (time.Dura
 	if _, err := os.Stat(inputPath); err != nil {
 		return 0, fmt.Errorf("stat media file: %w", err)
 	}
-	probe := ffprobePath(ffmpegPath)
-	output, err := exec.CommandContext(ctx, probe,
+	probe, err := ResolveFFprobe(ffmpegPath)
+	if err != nil {
+		return 0, err
+	}
+	output, err := exec.CommandContext(ctx, probe.Path,
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=nokey=1:noprint_wrappers=1",
@@ -114,20 +119,29 @@ func ProbeDuration(ctx context.Context, inputPath, ffmpegPath string) (time.Dura
 	return parseProbeDuration(string(output))
 }
 
-func ffprobePath(ffmpegPath string) string {
-	ffmpegPath = strings.TrimSpace(ffmpegPath)
-	if ffmpegPath == "" || ffmpegPath == "ffmpeg" || ffmpegPath == "ffmpeg.exe" {
-		return "ffprobe"
-	}
-	base := strings.ToLower(filepath.Base(ffmpegPath))
-	if base == "ffmpeg" || base == "ffmpeg.exe" {
-		name := "ffprobe"
-		if strings.HasSuffix(base, ".exe") {
-			name += ".exe"
+// ResolveFFprobe uses the selected FFmpeg installation's companion executable.
+// An explicit FFmpeg directory never silently mixes in another installation.
+func ResolveFFprobe(ffmpegPath string) (dependency.Executable, error) {
+	configured := strings.TrimSpace(ffmpegPath)
+	expanded := configured
+	if configured != "" && configured != "ffmpeg" {
+		var err error
+		expanded, err = dependency.ExpandPath(configured)
+		if err != nil {
+			_, err = dependency.Resolve("ffmpeg", configured)
+			return dependency.Executable{}, err
 		}
-		return filepath.Join(filepath.Dir(ffmpegPath), name)
+		if strings.ContainsAny(expanded, `/\`) {
+			return dependency.AtPath("ffprobe", filepath.Join(filepath.Dir(expanded), "ffprobe"))
+		}
 	}
-	return "ffprobe"
+	ffmpeg, err := dependency.ResolveExpandedFrom("ffmpeg", expanded, "")
+	if err != nil {
+		return dependency.Executable{}, err
+	}
+	probe, err := dependency.AtPath("ffprobe", filepath.Join(filepath.Dir(ffmpeg.Path), "ffprobe"))
+	probe.Source = ffmpeg.Source
+	return probe, err
 }
 
 func parseProbeDuration(output string) (time.Duration, error) {

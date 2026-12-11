@@ -14,10 +14,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/originaleric/digcrawl/dependency"
 )
 
 type localProvider struct {
 	command              string
+	commandBaseDir       string
 	args                 []string
 	model                string
 	language             string
@@ -43,30 +46,8 @@ func (p *localProvider) Transcribe(ctx context.Context, audioPath string) (*Resu
 	if err != nil {
 		return nil, fmt.Errorf("stat audio: %w", err)
 	}
-	// A successful `asr setup` establishes one isolated dependency runtime for
-	// every local media file. Prefer that runtime even when an unrelated
-	// faster-whisper executable happens to be present on PATH; otherwise the
-	// selected model/cache and dependency versions would depend on shell state.
-	if localASRRuntimePython(localASRRuntimeDir(p.modelCacheDir)) != "" {
-		fallbackCommand, fallbackArgs, fallbackErr := localCommandFallback(ctx, p.command, p.args, p.modelCacheDir, p.legacyModelCacheDirs, p.legacyHubCacheDir)
-		if fallbackErr != nil {
-			return nil, fallbackErr
-		}
-		if fallbackCommand != "" {
-			p.command = fallbackCommand
-			p.args = fallbackArgs
-		}
-	}
-	if _, err := exec.LookPath(p.command); err != nil {
-		fallbackCommand, fallbackArgs, fallbackErr := localCommandFallback(ctx, p.command, p.args, p.modelCacheDir, p.legacyModelCacheDirs, p.legacyHubCacheDir)
-		if fallbackErr != nil {
-			return nil, fallbackErr
-		}
-		if fallbackCommand == "" {
-			return nil, fmt.Errorf("local ASR command %q not found in PATH; install it or configure ASR.LocalCommand / --local-command", p.command)
-		}
-		p.command = fallbackCommand
-		p.args = fallbackArgs
+	if err := p.resolveCommand(ctx); err != nil {
+		return nil, err
 	}
 	outDir, err := os.MkdirTemp("", "digcrawl-asr-local-*")
 	if err != nil {
@@ -127,6 +108,50 @@ func (p *localProvider) Transcribe(ctx context.Context, audioPath string) (*Resu
 	}
 	result.Audio.SizeBytes = info.Size()
 	return result, nil
+}
+
+// resolveCommand is shared by readiness and execution. Prepared runtimes keep
+// their precedence; custom commands are authoritative and never use fallback.
+func (p *localProvider) resolveCommand(ctx context.Context) error {
+	commandSetting, err := expandLocalCommand(p.command)
+	if err != nil {
+		return err
+	}
+	if localASRRuntimePython(localASRRuntimeDir(p.modelCacheDir)) != "" {
+		command, args, err := localCommandFallback(ctx, commandSetting, p.args, p.modelCacheDir, p.legacyModelCacheDirs, p.legacyHubCacheDir)
+		if err != nil {
+			return dependencyFailure(err)
+		}
+		if command != "" {
+			p.command, p.args = command, args
+			return nil // fallback already validated the resolved interpreter
+		}
+	}
+	e, resolveErr := dependency.ResolveExpandedFrom(localExecutableName(commandSetting), commandSetting, p.commandBaseDir)
+	if resolveErr == nil {
+		p.command = e.Path
+		return nil
+	}
+	command, args, err := localCommandFallback(ctx, commandSetting, p.args, p.modelCacheDir, p.legacyModelCacheDirs, p.legacyHubCacheDir)
+	if err != nil {
+		return dependencyFailure(err)
+	}
+	if command == "" {
+		var failure *dependency.Error
+		if errors.As(resolveErr, &failure) {
+			failure.Hint = "install the command or configure ASR.LocalCommand / --local-command with an absolute executable path"
+		}
+		return resolveErr
+	}
+	p.command, p.args = command, args // already resolved by findPythonInterpreter
+	return nil
+}
+
+func localExecutableName(command string) string {
+	if command == "faster-whisper" {
+		return command
+	}
+	return "local ASR command"
 }
 
 func localASREnv(base []string, modelCacheDir string, legacyModelCacheDirs []string, legacyHubCacheDir string) ([]string, error) {
@@ -397,23 +422,34 @@ func localCommandFallback(ctx context.Context, command string, args []string, mo
 }
 
 func findPythonInterpreter(ctx context.Context, modelCacheDir string) (string, error) {
+	e, err := resolvePythonInterpreter(ctx, modelCacheDir)
+	return e.Path, err
+}
+
+func resolvePythonInterpreter(ctx context.Context, modelCacheDir string) (dependency.Executable, error) {
 	runtimeDir := localASRRuntimeDir(modelCacheDir)
 	if runtime := localASRRuntimePython(runtimeDir); runtime != "" {
-		if err := localASRImportCheck(ctx, runtime); err != nil {
-			return "", fmt.Errorf("prepared local ASR runtime %q failed its health check; rerun `digcrawl asr setup`: %w", runtime, err)
+		e, err := dependency.AtPath("ASR Python", runtime)
+		if err != nil {
+			return dependency.Executable{}, err
 		}
-		return runtime, nil
+		if err := localASRImportCheck(ctx, e.Path); err != nil {
+			return dependency.Executable{}, fmt.Errorf("prepared local ASR runtime %q failed its health check; rerun `digcrawl asr setup`: %w", runtime, err)
+		}
+		e.Source = "managed_runtime"
+		return e, nil
 	}
 	// Match setup's supported-version selection rather than choosing an arbitrary
 	// python3 first. This keeps the fallback from selecting an interpreter that
 	// cannot install CTranslate2 wheels when a supported one is also available.
-	python, err := findBootstrapPython(ctx, "")
+	python, err := resolveBootstrapPython(ctx, "")
 	if err != nil {
-		return "", err
+		return dependency.Executable{}, err
 	}
-	if err := localASRImportCheck(ctx, python); err != nil {
-		return "", fmt.Errorf("local ASR runtime is not installed or did not pass its health check; run `digcrawl asr setup`: %w", err)
+	if err := localASRImportCheck(ctx, python.Path); err != nil {
+		return dependency.Executable{}, fmt.Errorf("local ASR runtime is not installed or did not pass its health check; run `digcrawl asr setup`: %w", err)
 	}
+	python.Name = "ASR Python"
 	return python, nil
 }
 

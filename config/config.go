@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/originaleric/digcrawl/dependency"
 	"gopkg.in/yaml.v3"
 )
 
@@ -698,11 +699,14 @@ type ASRConfig struct {
 	LegacyModelCacheDirs []string `yaml:"-" json:"-"`
 	// LegacyHubCacheDir preserves the old HUGGINGFACE_HUB_CACHE contract when
 	// it points to a custom directory that is not the conventional HF_HOME/hub.
-	LegacyHubCacheDir string   `yaml:"-" json:"-"`
-	AudioSampleRate   int      `yaml:"AudioSampleRate" json:"AudioSampleRate,omitempty"`
-	MaxAudioBytes     int64    `yaml:"MaxAudioBytes" json:"MaxAudioBytes,omitempty"`
-	LocalCommand      string   `yaml:"LocalCommand" json:"LocalCommand,omitempty"`
-	LocalArgs         []string `yaml:"LocalArgs" json:"LocalArgs,omitempty"`
+	LegacyHubCacheDir string `yaml:"-" json:"-"`
+	AudioSampleRate   int    `yaml:"AudioSampleRate" json:"AudioSampleRate,omitempty"`
+	MaxAudioBytes     int64  `yaml:"MaxAudioBytes" json:"MaxAudioBytes,omitempty"`
+	LocalCommand      string `yaml:"LocalCommand" json:"LocalCommand,omitempty"`
+	// LocalCommandBaseDir anchors Skill command paths to their profile without
+	// rewriting or expanding LocalCommand. Root/programmatic configs use cwd.
+	LocalCommandBaseDir string   `yaml:"-" json:"-"`
+	LocalArgs           []string `yaml:"LocalArgs" json:"LocalArgs,omitempty"`
 }
 
 // ASRScope identifies the configuration domain an ASR command operates on.
@@ -824,12 +828,14 @@ func (c ASRConfig) MaxTimeoutSecOrDefault() int {
 	return 1800
 }
 
-// FFmpegPathOrDefault returns ffmpeg executable path.
+// FFmpegPathOrDefault preserves valid path expansion for existing callers.
+// Invalid overrides stay intact so the shared resolver can diagnose them.
 func (c ASRConfig) FFmpegPathOrDefault() string {
 	if strings.TrimSpace(c.FFmpegPath) != "" {
-		if expanded := strings.TrimSpace(os.ExpandEnv(strings.TrimSpace(c.FFmpegPath))); expanded != "" {
+		if expanded, err := dependency.ExpandPath(c.FFmpegPath); err == nil {
 			return expanded
 		}
+		return strings.TrimSpace(c.FFmpegPath)
 	}
 	return "ffmpeg"
 }
@@ -860,7 +866,7 @@ func (c ASRConfig) MaxAudioBytesOrDefault() int64 {
 	return 25 * 1024 * 1024
 }
 
-// LocalCommandOrDefault returns local ASR command.
+// LocalCommandOrDefault returns the unexpanded local ASR command setting.
 func (c ASRConfig) LocalCommandOrDefault() string {
 	if strings.TrimSpace(c.LocalCommand) != "" {
 		return strings.TrimSpace(c.LocalCommand)
@@ -1963,10 +1969,9 @@ func configASRSectionPresence(data []byte) (hasRootASR, hasSkillProfile bool, er
 	return hasRootASR, hasSkillProfile, nil
 }
 
-// normalizeSkillASRPaths makes a Skill profile self-contained: persistent
-// model state and explicitly configured local runner paths are anchored to the
-// profile that selected them, never to the process working directory. Root ASR
-// configuration keeps its existing project-relative semantics.
+// normalizeSkillASRPaths anchors Skill model/script state to its profile and
+// retains the command's base directory without expanding its raw setting.
+// Command resolution owns that expansion. Root ASR keeps cwd-relative paths.
 func normalizeSkillASRPaths(cfg *Config) {
 	if cfg == nil || cfg.SourcePath == "" {
 		return
@@ -1981,7 +1986,7 @@ func normalizeSkillASRPaths(cfg *Config) {
 		cacheDir = filepath.Join(profileDir, cacheDir)
 	}
 	cfg.Skill.ASR.ModelCacheDir = filepath.Clean(cacheDir)
-	cfg.Skill.ASR.LocalCommand = resolveSkillASRPath(profileDir, cfg.Skill.ASR.LocalCommand)
+	cfg.Skill.ASR.LocalCommandBaseDir = profileDir
 	if len(cfg.Skill.ASR.LocalArgs) > 0 {
 		args := append([]string(nil), cfg.Skill.ASR.LocalArgs...)
 		args[0] = resolveSkillASRPath(profileDir, args[0])

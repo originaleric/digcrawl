@@ -331,6 +331,7 @@ func runASRTranscribe(args []string) {
 	}
 	if *localCommand != "" {
 		asrCfg.LocalCommand = *localCommand
+		asrCfg.LocalCommandBaseDir = "" // CLI-relative overrides belong to cwd
 	}
 
 	result, err := asr.Transcribe(context.Background(), fs.Args()[0], asrCfg, asr.Options{})

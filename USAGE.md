@@ -239,6 +239,58 @@ digcrawl asr setup --config config/config.yaml --scope root --yes
 digcrawl asr check --config config/config.yaml --scope root
 ```
 
+DigCrawl resolves media executables inside the process that uses them. CLI,
+MCP, and embedded calls share the `dependency` package: an explicit executable
+override wins; the default name searches platform installation directories
+before falling back to absolute PATH entries. On macOS these include the native
+Homebrew prefix and `/usr/local/bin`; Linux includes `/usr/local/bin`,
+`/usr/bin`, `/bin`, and `~/.local/bin`. Relative PATH entries are ignored. Custom
+command names use PATH; use an absolute path for a custom installation that must
+also work with a minimal background PATH. Explicit settings support environment
+variables and `~/`; an invalid override (including an empty environment variable)
+fails instead of silently selecting another installation. `ffprobe` is resolved
+beside the selected FFmpeg installation. YouTube downloads also pass the resolved
+FFmpeg path to yt-dlp explicitly.
+
+Prepared local ASR uses its existing isolated Python runtime first; custom
+`LocalCommand`/`LocalArgs` remain authoritative. Setup searches supported Python
+3.9–3.13 interpreters, including versioned Homebrew installations. Discovery never
+installs software, loads shell startup files, changes the caller's PATH, or
+downloads models. No host-specific startup integration is required.
+
+```bash
+digcrawl doctor --dependencies
+digcrawl doctor --dependencies --config /absolute/path/config.yaml --scope root
+digcrawl doctor --dependencies --config /absolute/path/digcrawl-skill.yaml --scope skill
+```
+
+This read-only command outputs JSON for the **current process**, including its
+PID, resolved executable paths, selection sources, versions where supported,
+availability, error codes, and repair hints. Without a profile it checks FFmpeg
+and its companion ffprobe. With a profile it checks each enabled ASR/frame-OCR
+pipeline in the selected root/Skill scope, labels entries with `usage: asr|ocr`,
+and omits disabled pipelines. A local-ASR pipeline additionally checks its
+command/interpreter, not its model. Root OCR-only profiles are supported.
+It never starts a service and does
+not prove another running process is ready. Use `asr check` for offline model
+readiness and run diagnostics under the actual execution environment to inspect
+that environment. The ordinary profile doctor still checks the MCP Skill profile.
+Go integrations can use `dependency.Resolve`, `Candidates`, and `Inspect` without
+adding host-specific configuration. To inspect a failure, declare
+`var failure *dependency.Error` and call `errors.As(err, &failure)`.
+Pass raw configuration to `Resolve` exactly once. Automatic/default command
+selection is made after expansion, so `${FFMPEG_BIN}` with value `ffmpeg` uses
+the same platform discovery as a literal `ffmpeg`, including with minimal PATH.
+Use `AtPath` to validate an already resolved literal path without expanding `$`
+or `~` again. ASR expands its raw command once, then uses `ResolveExpandedFrom`
+for default selection and profile-relative lookup without a second expansion.
+Loaded Skill `LocalCommand` stays raw; its runtime-only `LocalCommandBaseDir`
+retains the profile directory. Root commands and `--local-command` overrides
+continue to resolve explicitly relative paths from the current directory.
+No expanded-command flag or separate path cache is persisted. YouTube media
+acquisition carries the active pipeline's FFmpeg setting into the merge step;
+the original `DownloadVideo` entry point remains compatible with default discovery.
+
 Collect follows root `ASR.Enabled`; MCP uses the active profile's `Skill.ASR` and `include_asr: true`. Use `--scope skill` when checking that Skill profile. A host Agent summarizes the returned content and `asr_text`. Public-page reading without video work does not imply a successful download or transcription.
 
 `Collect.IncludeMedia` and `Collect.DownloadMedia` control Collect media export. Explicit provider retention uses `VideoDownload.Providers.wechat_channels: true`. Large videos above the MCP inline limit can be saved through Collect or provider retention. The optional `digcrawl-wechat` Gateway wrapper remains compatible; existing services and sessions are not migrated automatically. Short-link retrieval and local transcription were verified on macOS; native Linux/Windows acceptance remains pending. See the [Channels guide (Chinese)](docs/微信视频号本地抓取使用手册.md) and [update](updates/2026-11-26-微信视频号登录转写与服务生命周期修复.md).

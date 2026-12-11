@@ -4,9 +4,13 @@
 `package.json` `digcrawlRelease` field pins an existing public GitHub Release.
 Never move an existing Go tag to publish an installer update.
 
-Version 1.0.6 adds WeChat Channels short-link reading through Tencent
+Version 1.0.7 unifies media executable discovery across terminal and background
+processes, adds scoped dependency diagnostics, and fixes single-expansion and
+profile-relative ASR command resolution. Publish GitHub `v1.0.7` and verify its
+assets before npm `1.0.7`.
+
+Version 1.0.6 introduced WeChat Channels short-link reading through Tencent
 Yuanbao, local transcription, media validation, and service lifecycle fixes.
-Publish GitHub `v1.0.6` and verify its assets before npm `1.0.6`.
 Older Go releases require their matching older npm installer; overriding
 `--version` alone does not provide backward compatibility for install commands.
 

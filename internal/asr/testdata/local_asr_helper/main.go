@@ -11,6 +11,10 @@ import (
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("Python 3.11.0 (test fixture)")
+		return
+	}
 	if len(args) == 3 && args[0] == "-m" && args[1] == "venv" {
 		createVenv(args[2])
 		return

@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/originaleric/digcrawl/config"
+	"github.com/originaleric/digcrawl/dependency"
 	"github.com/originaleric/digcrawl/internal/asr"
 	"github.com/originaleric/digcrawl/internal/browser"
+	"github.com/originaleric/digcrawl/internal/media"
 	"github.com/originaleric/digcrawl/runtime"
 	"github.com/originaleric/digcrawl/transport/bridge"
 	"gopkg.in/yaml.v3"
@@ -116,7 +117,19 @@ func runDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to profile")
 	diagnosticID := fs.String("diagnostic-id", "", "safe local browser diagnostic ID")
+	dependenciesOnly := fs.Bool("dependencies", false, "report this process's external dependencies as JSON; never starts a service")
+	scope := fs.String("scope", "auto", "ASR scope for --dependencies: auto | root | skill")
 	_ = fs.Parse(args)
+	if *dependenciesOnly && *diagnosticID != "" {
+		log.Fatal("doctor: --dependencies and --diagnostic-id cannot be combined")
+	}
+	if !*dependenciesOnly && *scope != "auto" {
+		log.Fatal("doctor: --scope requires --dependencies; use `digcrawl asr check` for model readiness")
+	}
+	if *dependenciesOnly {
+		runDependencyDoctor(*configPath, *scope)
+		return
+	}
 	if *diagnosticID != "" {
 		records, err := browser.DiagnosticSummary(*diagnosticID)
 		if err != nil {
@@ -136,6 +149,7 @@ func runDoctor(args []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	_, bridgeErr := bridge.CheckBridge(ctx, *configPath)
+	fmt.Printf("Dependency checks below describe the current doctor process (pid=%d), not another running process.\n", os.Getpid())
 	checks := []doctorCheck{
 		{name: "binary", err: checkExecutable(os.Args[0])},
 		{name: "profile", err: nil},
@@ -319,17 +333,93 @@ func checkWritableDirectory(path string) error {
 // ASR readiness is checked by `digcrawl asr check`, which shares setup and
 // transcription's explicit domain resolver.
 func checkSkillFFmpeg(cfg *config.Config) error {
-	if !cfg.Skill.ASR.EnabledOrDefault() {
-		return nil
+	var failures []error
+	if cfg.Skill.ASR.EnabledOrDefault() {
+		_, err := dependency.Resolve("ffmpeg", cfg.Skill.ASR.FFmpegPath)
+		failures = append(failures, err)
 	}
-	path := cfg.Skill.ASR.FFmpegPathOrDefault()
-	if strings.ContainsRune(path, filepath.Separator) {
-		return checkExecutable(path)
+	if cfg.Skill.OCR.EnabledOrDefault() && cfg.Skill.OCR.VideoFrames.EnabledOrDefault() {
+		_, err := dependency.Resolve("ffmpeg", cfg.Skill.OCR.VideoFrames.FFmpegPath)
+		failures = append(failures, err)
 	}
-	if _, err := exec.LookPath(path); err != nil {
-		return fmt.Errorf("%s is not available on PATH", path)
+	return errors.Join(failures...)
+}
+
+func runDependencyDoctor(profile, scope string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	checks, err := inspectProcessDependencies(ctx, profile, scope)
+	if err != nil {
+		log.Fatalf("doctor: %v", err)
 	}
-	return nil
+	_ = json.NewEncoder(os.Stdout).Encode(struct {
+		Scope        string              `json:"scope"`
+		PID          int                 `json:"pid"`
+		Dependencies []profileDependency `json:"dependencies"`
+	}{"current_process", os.Getpid(), checks})
+	for _, check := range checks {
+		if !check.Available {
+			os.Exit(1)
+		}
+	}
+}
+
+type profileDependency struct {
+	dependency.Diagnostic
+	Usage string `json:"usage,omitempty"`
+}
+
+func inspectProcessDependencies(ctx context.Context, profile, scope string) ([]profileDependency, error) {
+	checks := make([]profileDependency, 0)
+	addMedia := func(setting, usage string) {
+		checks = append(checks, profileDependency{dependency.Inspect(ctx, "ffmpeg", setting, "-version"), usage})
+		probe, err := media.ResolveFFprobe(setting)
+		var d dependency.Diagnostic
+		if err != nil {
+			d.Name = "ffprobe"
+			errors.As(err, &d.Failure)
+		} else {
+			d = dependency.InspectExecutable(ctx, probe, "-version")
+		}
+		checks = append(checks, profileDependency{d, usage})
+	}
+	if strings.TrimSpace(profile) == "" {
+		addMedia("", "")
+		return checks, nil
+	}
+	cfg, err := config.Load(profile)
+	if err != nil {
+		return nil, err
+	}
+	selected := config.ASRScope(strings.ToLower(strings.TrimSpace(scope)))
+	rootOCR := cfg.OCR.EnabledOrDefault() && cfg.OCR.VideoFrames.EnabledOrDefault()
+	if (selected == "" || selected == config.ASRScopeAuto) && rootOCR && cfg.HasSkillProfile {
+		return nil, fmt.Errorf("profile declares root OCR and Skill settings; choose --scope root or --scope skill")
+	}
+	if selected == config.ASRScopeRoot && rootOCR {
+		// OCR-only root settings do not require an unrelated root ASR section.
+	} else if cfg.HasRootASR || cfg.HasSkillProfile {
+		_, selected, err = cfg.SelectASRConfig(selected)
+		if err != nil {
+			return nil, err
+		}
+	} else if selected != "" && selected != config.ASRScopeAuto && selected != config.ASRScopeRoot {
+		return nil, fmt.Errorf("profile has no Skill section; select root scope for OCR dependencies")
+	}
+	asrCfg, ocrCfg := cfg.ASR, cfg.OCR
+	if selected == config.ASRScopeSkill {
+		asrCfg, ocrCfg = cfg.Skill.ASR, cfg.Skill.OCR
+	}
+	if asrCfg.EnabledOrDefault() {
+		addMedia(asrCfg.FFmpegPath, "asr")
+		if asrCfg.ProviderOrDefault() == "local" {
+			checks = append(checks, profileDependency{asr.InspectLocalDependency(ctx, asrCfg), "asr"})
+		}
+	}
+	if ocrCfg.EnabledOrDefault() && ocrCfg.VideoFrames.EnabledOrDefault() {
+		addMedia(ocrCfg.VideoFrames.FFmpegPath, "ocr")
+	}
+	return checks, nil
 }
 
 func validateSkillASRConfig(cfg config.ASRConfig) error {

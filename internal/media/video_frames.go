@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/originaleric/digcrawl/dependency"
 )
 
 // VideoFrameExtractOptions bounds local frame extraction for OCR.
@@ -48,9 +50,9 @@ func ExtractVideoFrames(ctx context.Context, inputPath string, opts VideoFrameEx
 	if opts.MaxFrames <= 0 {
 		return ExtractedVideoFrames{}, fmt.Errorf("maximum frame count must be greater than zero")
 	}
-	ffmpeg := strings.TrimSpace(opts.FFmpegPath)
-	if ffmpeg == "" {
-		ffmpeg = "ffmpeg"
+	ffmpeg, err := dependency.Resolve("ffmpeg", opts.FFmpegPath)
+	if err != nil {
+		return ExtractedVideoFrames{}, err
 	}
 	baseTemp := strings.TrimSpace(opts.TempDir)
 	if baseTemp == "" {
@@ -76,7 +78,7 @@ func ExtractVideoFrames(ctx context.Context, inputPath string, opts VideoFrameEx
 		"-q:v", "2",
 		pattern,
 	}
-	if out, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, ffmpeg.Path, args...).CombinedOutput(); err != nil {
 		result.Cleanup()
 		message := strings.TrimSpace(string(out))
 		if message == "" {

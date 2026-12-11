@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/originaleric/digcrawl/config"
+	"github.com/originaleric/digcrawl/dependency"
 	"github.com/originaleric/digcrawl/internal/media"
 )
 
@@ -83,9 +84,8 @@ func CheckAvailable(cfg config.ASRConfig) error {
 // checked against the configured cache in offline mode, so this never downloads
 // a model but does prove the selected model can be loaded.
 func CheckReadiness(cfg config.ASRConfig) (Readiness, error) {
-	ffmpeg := cfg.FFmpegPathOrDefault()
-	if _, err := exec.LookPath(ffmpeg); err != nil {
-		return Readiness{}, fmt.Errorf("ffmpeg %q is not available: %w", ffmpeg, err)
+	if _, err := dependency.Resolve("ffmpeg", cfg.FFmpegPath); err != nil {
+		return Readiness{}, err
 	}
 	p, err := newProvider(cfg)
 	if err != nil {
@@ -95,26 +95,8 @@ func CheckReadiness(cfg config.ASRConfig) (Readiness, error) {
 	if !ok {
 		return Readiness{}, nil
 	}
-	// Keep readiness behavior aligned with Transcribe: an explicitly prepared
-	// DigCrawl runtime is authoritative over an ambient PATH executable.
-	if localASRRuntimePython(localASRRuntimeDir(local.modelCacheDir)) != "" {
-		fallbackCommand, fallbackArgs, fallbackErr := localCommandFallback(context.Background(), local.command, local.args, local.modelCacheDir, local.legacyModelCacheDirs, local.legacyHubCacheDir)
-		if fallbackErr != nil {
-			return Readiness{}, fallbackErr
-		}
-		if fallbackCommand != "" {
-			local.command, local.args = fallbackCommand, fallbackArgs
-		}
-	}
-	if _, err := exec.LookPath(local.command); err != nil {
-		fallbackCommand, fallbackArgs, fallbackErr := localCommandFallback(context.Background(), local.command, local.args, local.modelCacheDir, local.legacyModelCacheDirs, local.legacyHubCacheDir)
-		if fallbackErr != nil {
-			return Readiness{}, fallbackErr
-		}
-		if fallbackCommand == "" {
-			return Readiness{}, fmt.Errorf("local ASR command %q is not available", local.command)
-		}
-		local.command, local.args = fallbackCommand, fallbackArgs
+	if err := local.resolveCommand(context.Background()); err != nil {
+		return Readiness{}, err
 	}
 	if !usesBundledFasterWhisperRunner(local.args) {
 		return Readiness{}, nil
@@ -207,7 +189,7 @@ func Transcribe(ctx context.Context, mediaPath string, cfg config.ASRConfig, opt
 	defer cancel()
 
 	audio, err := media.ExtractAudio(ctx, mediaPath, media.AudioExtractOptions{
-		FFmpegPath: cfg.FFmpegPathOrDefault(),
+		FFmpegPath: cfg.FFmpegPath,
 		TempDir:    cfg.TempDir,
 		SampleRate: cfg.AudioSampleRateOrDefault(),
 	})
@@ -243,7 +225,7 @@ func effectiveASRTimeout(ctx context.Context, mediaPath string, cfg config.ASRCo
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, localASRDurationProbeLimit)
 	defer cancel()
-	duration, err := media.ProbeDuration(probeCtx, mediaPath, cfg.FFmpegPathOrDefault())
+	duration, err := media.ProbeDuration(probeCtx, mediaPath, cfg.FFmpegPath)
 	if err != nil {
 		return configured
 	}
@@ -282,6 +264,7 @@ func newProvider(cfg config.ASRConfig) (provider, error) {
 	case "local":
 		return &localProvider{
 			command:              cfg.LocalCommandOrDefault(),
+			commandBaseDir:       cfg.LocalCommandBaseDir,
 			args:                 cfg.LocalArgs,
 			model:                cfg.ModelOrDefault(),
 			language:             strings.TrimSpace(cfg.Language),
